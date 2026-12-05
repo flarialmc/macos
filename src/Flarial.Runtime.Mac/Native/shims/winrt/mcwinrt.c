@@ -4,7 +4,7 @@
 //   Windows.UI.Text.Core.CoreTextServicesManager (statics, manager, CoreTextEditContext)
 //   Windows.Storage.StorageFile (statics -> fail)
 //   Windows.Storage.Pickers.FileSavePicker (instance; PickSaveFileAsync -> completed/null = cancelled)
-//   Microsoft.Windows.Storage.Pickers.FileOpenPicker (WinAppSDK; PickSingleFileAsync -> null)
+//   Microsoft.Windows.Storage.Pickers.FileOpenPicker (WinAppSDK; PickSingleFileAsync -> Wine's open dialog -> PickFileResult)
 // Every call and every unknown QI is logged to C:\mcwinrt.log and stderr (prefix "[mcwinrt]").
 //
 // Object model: an Obj owns up to MAXT "tear-offs"; each tear-off is {vtbl, owner} and is the
@@ -27,6 +27,9 @@ struct Obj {
     const GUID *iid[MAXT];    // iid[i] identifies t[i]
     void *handler;            // async: completion handler
     HWND hwnd;
+    IUnknown *keep;           // reference released with the object (async result, owning picker)
+    void *data;               // per-class state
+    void (*fin)(Obj *);       // frees data
 };
 
 /* ---------------- logging ---------------- */
@@ -107,6 +110,8 @@ static ULONG WINAPI U_Release(Tear *s) {
     Obj *o = s->o; LONG r = InterlockedDecrement(&o->ref);
     if (r == 0) {
         if (o->handler) ((IUnknown *)o->handler)->lpVtbl->Release((IUnknown *)o->handler);
+        if (o->keep) o->keep->lpVtbl->Release(o->keep);
+        if (o->fin) o->fin(o);
         HeapFree(GetProcessHeap(), 0, o);
     }
     return r;
@@ -169,8 +174,8 @@ static volatile LONG64 g_tok = 0x1000;
 #define M_GETS(name) M_GETP(name)
 
 /* ================================================================
- * Async operation that is already completed with a null result
- * (IAsyncOperation<T> for T = runtime class; used for pickers = "user cancelled")
+ * Async operation that is already completed with a result held in Obj.keep
+ * (IAsyncOperation<T> for T = runtime class; a null result from a picker = "user cancelled")
  * ================================================================ */
 typedef struct { void **vtbl; } Delegate; // IUnknown-based; Invoke at slot 3
 static HRESULT WINAPI AO_put_Completed(Tear *s, IUnknown *h) {
@@ -189,22 +194,29 @@ static HRESULT WINAPI AO_get_Completed(Tear *s, IUnknown **h) {
     LOG("%s: get_Completed", TAGOF(s));
     *h = s->o->handler; if (*h) (*h)->lpVtbl->AddRef(*h); return S_OK;
 }
-static HRESULT WINAPI AO_GetResults(Tear *s, void **r) { LOG("%s: GetResults -> null", TAGOF(s)); *r = NULL; return S_OK; }
+static HRESULT WINAPI AO_GetResults(Tear *s, void **r) {
+    IUnknown *k = s->o->keep;
+    if (k) k->lpVtbl->AddRef(k);
+    *r = k; LOG("%s: GetResults -> %p", TAGOF(s), k); return S_OK;
+}
 static void *vt_AsyncOp[] = { IINSP, AO_put_Completed, AO_get_Completed, AO_GetResults };
 static HRESULT WINAPI AI_get_Id(Tear *s, UINT32 *id) { *id = 1; LOG("%s: get_Id", TAGOF(s)); return S_OK; }
 M_GETI(AI_get_Status, 1)
 static HRESULT WINAPI AI_get_ErrorCode(Tear *s, HRESULT *e) { *e = S_OK; LOG("%s: get_ErrorCode", TAGOF(s)); return S_OK; }
 M_NOP(AI_Cancel) M_NOP(AI_Close)
 static void *vt_AsyncInfo[] = { IINSP, AI_get_Id, AI_get_Status, AI_get_ErrorCode, AI_Cancel, AI_Close };
-static void *new_null_async(const char *tag) {
+// Takes ownership of one reference to result (may be NULL).
+static void *new_completed_async(const char *tag, IUnknown *result) {
     Obj *o = obj_new(L"Windows.Foundation.IAsyncOperation`1", tag);
     obj_add(o, &IID_NONE, vt_AsyncOp);
     obj_add(o, &IID_IAsyncInfo, vt_AsyncInfo);
+    o->keep = result;
     return ITF(o, 0);
 }
+static void *new_null_async(const char *tag) { return new_completed_async(tag, NULL); }
 
 /* ================================================================
- * Minimal collections: IMap<K,V> and IVector<T> that accept writes and stay empty
+ * Minimal collection: IMap<K,V> that accepts writes and stays empty
  * ================================================================ */
 static HRESULT WINAPI Map_Lookup(Tear *s, void *k, void **v) { LOG("%s: Lookup", TAGOF(s)); *v = NULL; return E_BOUNDS; }
 M_GETI(Map_get_Size, 0)
@@ -216,20 +228,6 @@ static HRESULT WINAPI Map_Insert(Tear *s, void *k, void *v, BYTE *rep) {
 static HRESULT WINAPI Map_Remove(Tear *s, void *k) { LOG("%s: Remove", TAGOF(s)); return S_OK; }
 M_NOP(Map_Clear)
 static void *vt_Map[] = { IINSP, Map_Lookup, Map_get_Size, Map_HasKey, Map_GetView, Map_Insert, Map_Remove, Map_Clear };
-
-static HRESULT WINAPI Vec_GetAt(Tear *s, UINT32 i, void **v) { LOG("%s: GetAt(%u) -> E_BOUNDS", TAGOF(s), i); *v = NULL; return E_BOUNDS; }
-M_GETI(Vec_get_Size, 0)
-static HRESULT WINAPI Vec_GetView(Tear *s, void **v) { LOG("%s: GetView -> E_NOTIMPL", TAGOF(s)); *v = NULL; return E_NOTIMPL; }
-static HRESULT WINAPI Vec_IndexOf(Tear *s, void *x, UINT32 *i, BYTE *f) { LOG("%s: IndexOf", TAGOF(s)); *i = 0; *f = 0; return S_OK; }
-static HRESULT WINAPI Vec_SetAt(Tear *s, UINT32 i, void *x) { LOG("%s: SetAt", TAGOF(s)); return S_OK; }
-static HRESULT WINAPI Vec_InsertAt(Tear *s, UINT32 i, void *x) { LOG("%s: InsertAt", TAGOF(s)); return S_OK; }
-static HRESULT WINAPI Vec_RemoveAt(Tear *s, UINT32 i) { LOG("%s: RemoveAt", TAGOF(s)); return S_OK; }
-static HRESULT WINAPI Vec_Append(Tear *s, void *x) { LOG("%s: Append", TAGOF(s)); return S_OK; }
-M_NOP(Vec_RemoveAtEnd) M_NOP(Vec_Clear)
-static HRESULT WINAPI Vec_GetMany(Tear *s, UINT32 st, UINT32 cap, void *items, UINT32 *got) { LOG("%s: GetMany", TAGOF(s)); *got = 0; return S_OK; }
-static HRESULT WINAPI Vec_ReplaceAll(Tear *s, UINT32 n, void *items) { LOG("%s: ReplaceAll(%u items)", TAGOF(s), n); return S_OK; }
-static void *vt_Vec[] = { IINSP, Vec_GetAt, Vec_get_Size, Vec_GetView, Vec_IndexOf, Vec_SetAt, Vec_InsertAt,
-                          Vec_RemoveAt, Vec_Append, Vec_RemoveAtEnd, Vec_Clear, Vec_GetMany, Vec_ReplaceAll };
 
 /* ================================================================
  * IActivationFactory (shared)
@@ -410,28 +408,212 @@ static Obj *factory_fsp(void) {
 }
 
 /* ================================================================
- * Microsoft.Windows.Storage.Pickers.FileOpenPicker (WinAppSDK 1.8)
- * slot 12 = get_FileTypeFilter (IVector<String>), slot 13 = PickSingleFileAsync
+ * Microsoft.Windows.Storage.Pickers.FileOpenPicker (WinAppSDK 1.8, IFileOpenPicker)
+ * slots 6/7 ViewMode, 8/9 SuggestedStartLocation, 10/11 CommitButtonText, 12 get_FileTypeFilter (IVector<String>),
+ * 13 PickSingleFileAsync, 14 PickMultipleFilesAsync. PickSingleFileAsync shows Wine's common open dialog (comdlg32,
+ * which the Mac driver displays) and completes with a PickFileResult, or with null when the user cancels.
  * ================================================================ */
-M_GETI(SOP_get6, 0) M_PUT(SOP_put7) M_GETI(SOP_get8, 0) M_PUT(SOP_put9) M_GETS(SOP_get10) M_PUT(SOP_put11)
+G(IID_ISdkOpenPicker,  0x9d00f175, 0xc783, 0x51bd, 0x8c,0x93,0xfb,0x63,0x69,0x5d,0x3a,0xbc);
+G(IID_IPickFileResult, 0xe6f2e3d6, 0x7bb0, 0x5d81, 0x9e,0x7d,0x6f,0xd3,0x5a,0x1f,0x25,0xab);
+G(FOLDERID_Docs,       0xfdd39ad0, 0x238f, 0x46af, 0xad,0xb4,0x6c,0x85,0x48,0x03,0x69,0xc7);
+G(FOLDERID_Desk,       0xb4bfcc3a, 0xdb2c, 0x424c, 0xb0,0x29,0x7f,0xe9,0x9a,0x87,0xc6,0x41);
+G(FOLDERID_Down,       0x374de290, 0x123f, 0x4565, 0x91,0x64,0x39,0xc4,0x92,0x5e,0x46,0x7b);
+G(FOLDERID_Mus,        0x4bd8d571, 0x6d19, 0x48d3, 0xbe,0x97,0x42,0x22,0x20,0x08,0x0e,0x43);
+G(FOLDERID_Pics,       0x33e28130, 0x4e1e, 0x4676, 0x83,0x5a,0x98,0x39,0x5c,0x3b,0xc3,0xbb);
+G(FOLDERID_Vids,       0x18989b1d, 0x99b5, 0x455b, 0x84,0x1c,0xab,0x7c,0x74,0xe4,0xdd,0xfc);
+
+#define MAXF 32
+typedef struct { INT32 viewMode, start; UINT32 nf; WCHAR *f[MAXF]; } SopState; // picker Obj.data
+
+static WCHAR *wdup(const WCHAR *src) {
+    int n = lstrlenW(src) + 1;
+    WCHAR *d = HeapAlloc(GetProcessHeap(), 0, n * sizeof(WCHAR));
+    if (d) memcpy(d, src, n * sizeof(WCHAR));
+    return d;
+}
+static void sop_fin(Obj *o) {
+    SopState *st = o->data;
+    for (UINT32 i = 0; i < st->nf; i++) HeapFree(GetProcessHeap(), 0, st->f[i]);
+    HeapFree(GetProcessHeap(), 0, st);
+}
+static void free_data(Obj *o) { HeapFree(GetProcessHeap(), 0, o->data); }
+#define SOPST(s) ((SopState *)(s)->o->data)
+
+/* FileTypeFilter: IVector<String> backed by the picker's SopState (the vector keeps the picker alive) */
+static HRESULT ftf_insert(SopState *st, UINT32 i, HSTRING v) {
+    if (i > st->nf) return E_BOUNDS;
+    if (st->nf >= MAXF) return E_OUTOFMEMORY;
+    WCHAR *d = wdup(hraw(v)); if (!d) return E_OUTOFMEMORY;
+    memmove(&st->f[i + 1], &st->f[i], (st->nf - i) * sizeof(WCHAR *));
+    st->f[i] = d; st->nf++;
+    return S_OK;
+}
+static void ftf_remove(SopState *st, UINT32 i) {
+    HeapFree(GetProcessHeap(), 0, st->f[i]);
+    memmove(&st->f[i], &st->f[i + 1], (st->nf - i - 1) * sizeof(WCHAR *));
+    st->nf--;
+}
+static HRESULT WINAPI FTF_GetAt(Tear *s, UINT32 i, HSTRING *v) {
+    SopState *st = SOPST(s); *v = NULL;
+    if (i >= st->nf) return E_BOUNDS;
+    return fCreate(st->f[i], lstrlenW(st->f[i]), v);
+}
+static HRESULT WINAPI FTF_get_Size(Tear *s, UINT32 *n) { *n = SOPST(s)->nf; return S_OK; }
+static HRESULT WINAPI FTF_GetView(Tear *s, void **v) { LOG("%s: GetView -> E_NOTIMPL", TAGOF(s)); *v = NULL; return E_NOTIMPL; }
+static HRESULT WINAPI FTF_IndexOf(Tear *s, HSTRING x, UINT32 *i, BYTE *f) {
+    SopState *st = SOPST(s); *i = 0; *f = 0;
+    for (UINT32 k = 0; k < st->nf; k++) if (!lstrcmpW(st->f[k], hraw(x))) { *i = k; *f = 1; break; }
+    return S_OK;
+}
+static HRESULT WINAPI FTF_SetAt(Tear *s, UINT32 i, HSTRING x) {
+    SopState *st = SOPST(s);
+    if (i >= st->nf) return E_BOUNDS;
+    WCHAR *d = wdup(hraw(x)); if (!d) return E_OUTOFMEMORY;
+    HeapFree(GetProcessHeap(), 0, st->f[i]); st->f[i] = d; return S_OK;
+}
+static HRESULT WINAPI FTF_InsertAt(Tear *s, UINT32 i, HSTRING x) { return ftf_insert(SOPST(s), i, x); }
+static HRESULT WINAPI FTF_RemoveAt(Tear *s, UINT32 i) {
+    SopState *st = SOPST(s); if (i >= st->nf) return E_BOUNDS; ftf_remove(st, i); return S_OK; }
+static HRESULT WINAPI FTF_Append(Tear *s, HSTRING x) {
+    LOG("%s: Append(%S)", TAGOF(s), hraw(x)); return ftf_insert(SOPST(s), SOPST(s)->nf, x); }
+static HRESULT WINAPI FTF_RemoveAtEnd(Tear *s) {
+    SopState *st = SOPST(s); if (!st->nf) return E_BOUNDS; ftf_remove(st, st->nf - 1); return S_OK; }
+static HRESULT WINAPI FTF_Clear(Tear *s) { SopState *st = SOPST(s); while (st->nf) ftf_remove(st, st->nf - 1); return S_OK; }
+static HRESULT WINAPI FTF_GetMany(Tear *s, UINT32 start, UINT32 cap, HSTRING *items, UINT32 *got) {
+    SopState *st = SOPST(s); *got = 0;
+    if (start > st->nf) return E_BOUNDS;
+    for (UINT32 k = start; k < st->nf && *got < cap; k++) {
+        HRESULT hr = fCreate(st->f[k], lstrlenW(st->f[k]), &items[*got]);
+        if (FAILED(hr)) { while (*got) fDelete(items[--*got]); return hr; }
+        (*got)++;
+    }
+    return S_OK;
+}
+static HRESULT WINAPI FTF_ReplaceAll(Tear *s, UINT32 n, HSTRING *items) {
+    SopState *st = SOPST(s);
+    if (n > MAXF) return E_OUTOFMEMORY;
+    FTF_Clear(s);
+    for (UINT32 k = 0; k < n; k++) { HRESULT hr = ftf_insert(st, st->nf, items[k]); if (FAILED(hr)) return hr; }
+    LOG("%s: ReplaceAll(%u items)", TAGOF(s), n);
+    return S_OK;
+}
+static void *vt_FTF[] = { IINSP, FTF_GetAt, FTF_get_Size, FTF_GetView, FTF_IndexOf, FTF_SetAt, FTF_InsertAt,
+                          FTF_RemoveAt, FTF_Append, FTF_RemoveAtEnd, FTF_Clear, FTF_GetMany, FTF_ReplaceAll };
+
+/* PickFileResult: IPickFileResult::get_Path */
+static HRESULT WINAPI PFR_get_Path(Tear *s, HSTRING *out) {
+    const WCHAR *p = s->o->data; return fCreate(p, lstrlenW(p), out); }
+static void *vt_PFR[] = { IINSP, PFR_get_Path };
+
+static HRESULT WINAPI SOP_get_ViewMode(Tear *s, INT32 *v) { *v = SOPST(s)->viewMode; return S_OK; }
+static HRESULT WINAPI SOP_put_ViewMode(Tear *s, INT32 v) { SOPST(s)->viewMode = v; return S_OK; }
+static HRESULT WINAPI SOP_get_Start(Tear *s, INT32 *v) { *v = SOPST(s)->start; return S_OK; }
+static HRESULT WINAPI SOP_put_Start(Tear *s, INT32 v) { LOG("SdkFileOpenPicker: put_SuggestedStartLocation(%d)", v); SOPST(s)->start = v; return S_OK; }
+M_GETS(SOP_get_CommitButtonText)
+static HRESULT WINAPI SOP_put_CommitButtonText(Tear *s, HSTRING v) { return S_OK; }
 static HRESULT WINAPI SOP_get_FileTypeFilter(Tear *s, void **out) {
     Obj *o = obj_new(L"Windows.Foundation.Collections.IVector`1", "FileTypeFilterVector");
-    obj_add(o, &IID_NONE, vt_Vec);
+    obj_add(o, &IID_NONE, vt_FTF);
+    o->data = s->o->data;                          // owned by the picker...
+    o->keep = (IUnknown *)ITF(s->o, 0);            // ...which this reference keeps alive
+    o->keep->lpVtbl->AddRef(o->keep);
     *out = ITF(o, 0); LOG("SdkFileOpenPicker: get_FileTypeFilter -> %p", *out); return S_OK;
 }
+
+// PickerLocationId -> known folder; Unspecified, ComputerFolder and unknown ids use Downloads, where downloaded skins land.
+static void start_dir(INT32 loc, WCHAR *out, DWORD cap) {
+    typedef HRESULT (WINAPI *kf_t)(REFGUID, DWORD, HANDLE, PWSTR *);
+    const GUID *id;
+    switch (loc) {
+    case 0: id = &FOLDERID_Docs; break;
+    case 2: id = &FOLDERID_Desk; break;
+    case 5: id = &FOLDERID_Mus; break;
+    case 6: id = &FOLDERID_Pics; break;
+    case 7: id = &FOLDERID_Vids; break;
+    default: id = &FOLDERID_Down; break;
+    }
+    out[0] = 0;
+    kf_t kf = (kf_t)GetProcAddress(LoadLibraryA("shell32.dll"), "SHGetKnownFolderPath");
+    PWSTR p = NULL;
+    if (kf && SUCCEEDED(kf(id, 0, NULL, &p)) && p) lstrcpynW(out, p, cap);
+    CoTaskMemFree(p);
+}
+
+// "Supported files (*.png;*.jpg)\0*.png;*.jpg\0\0" like the real picker. All files (*.*) is offered only when the filter
+// is empty or contains "*".
+static void build_filter(const SopState *st, WCHAR *out, int cap) {
+    WCHAR pat[1024] = L""; int n = 0, all = st->nf == 0;
+    for (UINT32 i = 0; i < st->nf; i++) {
+        const WCHAR *e = st->f[i];
+        if (!lstrcmpW(e, L"*")) all = 1;
+        if (e[0] != L'.' || lstrlenW(pat) + lstrlenW(e) + 3 >= (int)(sizeof pat / sizeof *pat)) continue;
+        if (pat[0]) lstrcatW(pat, L";");
+        lstrcatW(pat, L"*"); lstrcatW(pat, e);
+    }
+    if (pat[0]) {
+        n += _snwprintf(out + n, cap - n, L"Supported files (%ls)", pat) + 1;
+        n += _snwprintf(out + n, cap - n, L"%ls", pat) + 1;
+    }
+    if (all || !pat[0]) {
+        n += _snwprintf(out + n, cap - n, L"All files (*.*)") + 1;
+        n += _snwprintf(out + n, cap - n, L"*.*") + 1;
+    }
+    out[n] = 0;
+}
+
 static HRESULT WINAPI SOP_PickSingleFileAsync(Tear *s, void **out) {
-    *out = new_null_async("PickSingleFileAsync");
-    LOG("SdkFileOpenPicker: PickSingleFileAsync -> completed(null) %p", *out); return S_OK;
+    typedef BOOL (WINAPI *gofn_t)(OPENFILENAMEW *);
+    typedef DWORD (WINAPI *cde_t)(void);
+    HMODULE cd = LoadLibraryA("comdlg32.dll");
+    gofn_t gofn = cd ? (gofn_t)GetProcAddress(cd, "GetOpenFileNameW") : NULL;
+    cde_t cde = cd ? (cde_t)GetProcAddress(cd, "CommDlgExtendedError") : NULL;
+    SopState *st = SOPST(s);
+    WCHAR filter[2200], dir[MAX_PATH * 2];
+    WCHAR *file = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, 32768 * sizeof(WCHAR));
+    IUnknown *result = NULL;
+    *out = NULL;
+    if (!gofn || !file) {
+        LOG("SdkFileOpenPicker: PickSingleFileAsync: comdlg32 unavailable");
+        HeapFree(GetProcessHeap(), 0, file);
+        *out = new_null_async("PickSingleFileAsync"); return S_OK;
+    }
+    build_filter(st, filter, sizeof filter / sizeof *filter);
+    start_dir(st->start, dir, sizeof dir / sizeof *dir);
+    // Own the dialog by the game window only on that window's thread: a cross-thread owner makes the dialog send to a
+    // thread that may be waiting for this call.
+    HWND owner = s->o->hwnd;
+    if (owner && (!IsWindow(owner) || GetWindowThreadProcessId(owner, NULL) != GetCurrentThreadId())) owner = NULL;
+    OPENFILENAMEW ofn = { .lStructSize = sizeof ofn, .hwndOwner = owner, .lpstrFilter = filter, .nFilterIndex = 1,
+                          .lpstrFile = file, .nMaxFile = 32768, .lpstrInitialDir = dir[0] ? dir : NULL,
+                          .Flags = OFN_EXPLORER | OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_HIDEREADONLY | OFN_NOCHANGEDIR };
+    LOG("SdkFileOpenPicker: PickSingleFileAsync: dialog (owner=%p, start=%d, dir=%S, filters=%u)", owner, st->start, dir, st->nf);
+    if (gofn(&ofn)) {
+        Obj *r = obj_new(L"Microsoft.Windows.Storage.Pickers.PickFileResult", "PickFileResult");
+        obj_add(r, &IID_IPickFileResult, vt_PFR);
+        r->data = file; r->fin = free_data; file = NULL;
+        result = (IUnknown *)ITF(r, 0);
+        LOG("SdkFileOpenPicker: PickSingleFileAsync -> %S", (const WCHAR *)r->data);
+    } else {
+        LOG("SdkFileOpenPicker: PickSingleFileAsync -> cancelled (CommDlgExtendedError 0x%lx)", cde ? cde() : 0);
+    }
+    HeapFree(GetProcessHeap(), 0, file);
+    *out = new_completed_async("PickSingleFileAsync", result);
+    return S_OK;
 }
 static HRESULT WINAPI SOP_PickMultipleFilesAsync(Tear *s, void **out) {
     LOG("SdkFileOpenPicker: PickMultipleFilesAsync -> E_NOTIMPL"); *out = NULL; return E_NOTIMPL; }
-M_NOP(SOP_s15) M_NOP(SOP_s16) M_NOP(SOP_s17) M_NOP(SOP_s18) M_NOP(SOP_s19) M_NOP(SOP_s20)
-static void *vt_SOP[] = { IINSP, SOP_get6, SOP_put7, SOP_get8, SOP_put9, SOP_get10, SOP_put11,
-    SOP_get_FileTypeFilter, SOP_PickSingleFileAsync, SOP_PickMultipleFilesAsync,
-    SOP_s15, SOP_s16, SOP_s17, SOP_s18, SOP_s19, SOP_s20 };
+M_NOP(SOP_s15) M_NOP(SOP_s16) M_NOP(SOP_s17) M_NOP(SOP_s18) M_NOP(SOP_s19) M_NOP(SOP_s20) // padding past the 1.8 interface
+static void *vt_SOP[] = { IINSP, SOP_get_ViewMode, SOP_put_ViewMode, SOP_get_Start, SOP_put_Start,
+    SOP_get_CommitButtonText, SOP_put_CommitButtonText, SOP_get_FileTypeFilter, SOP_PickSingleFileAsync,
+    SOP_PickMultipleFilesAsync, SOP_s15, SOP_s16, SOP_s17, SOP_s18, SOP_s19, SOP_s20 };
 static HRESULT WINAPI SOPF_CreateInstance(Tear *s, UINT64 windowId, void **out) {
+    SopState *st = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof *st);
+    if (!st) { *out = NULL; return E_OUTOFMEMORY; }
+    st->start = 9; // PickerLocationId::Unspecified
     Obj *o = obj_new(L"Microsoft.Windows.Storage.Pickers.FileOpenPicker", "SdkFileOpenPicker");
-    obj_add(o, &IID_NONE, vt_SOP);
+    obj_add(o, &IID_ISdkOpenPicker, vt_SOP);
+    o->data = st; o->fin = sop_fin;
+    o->hwnd = (HWND)(ULONG_PTR)windowId; // Microsoft.UI.WindowId.Value is the HWND
     *out = ITF(o, 0); LOG("SdkFileOpenPickerFactory: CreateInstance(windowId=0x%llx) -> %p", windowId, *out); return S_OK;
 }
 static void *vt_SOPFactory[] = { IINSP, SOPF_CreateInstance };
