@@ -1,6 +1,7 @@
 using System;
 using System.IO;
 using System.Linq;
+using Flarial.Runtime.Linux.Engine;
 
 namespace Flarial.Runtime.Linux;
 
@@ -35,12 +36,12 @@ static class Paths
     public static string Cache => Dir("cache");
     public static string Logs => Dir("logs");
     public static string Run => Dir("run");
-    /// <summary>Wine + DXMT engine (Whisky's Libraries layout: Wine/bin/wine64, Wine/lib/wine/...).</summary>
+    /// <summary>Extracted Wine, Mullion and WineGDK components.</summary>
     public static string EngineDir => Dir("engine");
     public static string Engine => Dir("engine", "Libraries");
     public static string EngineRev => Dir("engine", "engine.rev");
-    public static string Wine => Path.Combine(Engine, "Wine", "bin", "wine64");
-    public static string Wineserver => Path.Combine(Engine, "Wine", "bin", "wineserver");
+    public static string Wine => Path.Combine(Engine, EngineManager.WineContents, "bin", "wine");
+    public static string Wineserver => Path.Combine(Engine, EngineManager.WineContents, "bin", "wineserver");
     public static string XodusDir => Dir("xodus");
     public static string XodusBin => Dir("xodus", "xodus-cli");
     public static string XodusHome => Dir("xodus-home");
@@ -94,14 +95,12 @@ static class Paths
     }
 
     /// <summary>
-    /// Dev only: FLARIAL_MAC_SEED_ENGINE=&lt;Whisky Libraries dir&gt; links an existing Wine + DXMT engine (e.g.
-    /// ~/Library/Application Support/com.franke.Whisky/Libraries) instead of downloading it. The source is only read.
+    /// Dev only: FLARIAL_MAC_SEED_ENGINE points to the Blockintosh backend directory with runtime and artifacts.
     /// </summary>
     static void SeedFromExisting()
     {
         if (Environment.GetEnvironmentVariable("FLARIAL_MAC_SEED_ENGINE") is not { Length: > 0 } src) return;
-        if (Path.Exists(Engine) || !File.Exists(Path.Combine(src, "Wine", "bin", "wine64"))) return;
+        if (Path.Exists(Engine) || !EngineManager.HasRuntime(src)) return;
         File.CreateSymbolicLink(Engine, src);
-        File.WriteAllText(Dir(".seeded"), src);
     }
 }

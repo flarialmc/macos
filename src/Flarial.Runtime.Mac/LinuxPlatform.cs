@@ -33,7 +33,7 @@ public static class LinuxPlatform
         _ => System.Threading.Tasks.Task.FromResult(2)
     };
 
-    /// <summary>--selftest-prefix: creates the Wine prefix (wineboot, win10, shims, DXMT, registry) and checks the result. Use a scratch HOME.</summary>
+    /// <summary>--selftest-prefix: initializes an isolated WineGDK prefix and checks its DLLs and registry.</summary>
     static async System.Threading.Tasks.Task<int> PrefixSelfTestAsync()
     {
         Paths.Ensure();
@@ -42,7 +42,8 @@ public static class LinuxPlatform
         if (Environment.GetEnvironmentVariable("FLARIAL_GAME_DIR") is { Length: > 0 } game) await Backend.Prefix.PrepareGameAsync(game, null, default);
         var sys32 = System.IO.Path.Combine(Paths.Prefix, "drive_c", "windows", "system32");
         var failures = 0;
-        foreach (var n in new[] { "xgameruntime.dll", "mcwinrt.dll", "flarial_vault.dll", "d3d11.dll", "dxgi.dll", "d3d10core.dll", "winemetal.dll" })
+        foreach (var n in new[] { "xgameruntime.dll", "xgameruntime.dll.threading", "flarial_vault.dll", "wintypes.dll",
+            "twinapi.appcore.dll", "windows.ui.core.textinput.dll", "windows.web.dll", "blockintosh.pickers.dll" })
         {
             var ok = System.IO.File.Exists(System.IO.Path.Combine(sys32, n));
             Console.WriteLine((ok ? "ok   " : "FAIL ") + "system32/" + n); if (!ok) failures++;

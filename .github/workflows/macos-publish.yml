@@ -68,7 +68,7 @@ jobs:
           staple() { for i in 1 2 3 4 5; do xcrun stapler staple "$1" && return 0; sleep 30; done; return 1; }
           staple publish/Flarial.app
           spctl -a -t exec -vv publish/Flarial.app
-          tar -czf Flarial.Launcher.macOS.tar.gz -C publish Flarial.app
+          tar -czf Flarial.Launcher.macOS15.tar.gz -C publish Flarial.app
           tools/make-dmg-macos.sh publish/Flarial.app Flarial.dmg
           codesign --force --timestamp --sign "$MACOS_SIGN_IDENTITY" Flarial.dmg
           # the app inside is already notarized, so this one is quick; still, wait as long as the runner allows
@@ -81,10 +81,10 @@ jobs:
         if: steps.pending.outputs.state == 'accepted'
         run: |
           printf '%s\n' "$UPDATE_PRIVATE_KEY" > "$RUNNER_TEMP/key.pem"
-          openssl dgst -sha256 -sign "$RUNNER_TEMP/key.pem" -out Flarial.Launcher.macOS.tar.gz.sig Flarial.Launcher.macOS.tar.gz
+          openssl dgst -sha256 -sign "$RUNNER_TEMP/key.pem" -out Flarial.Launcher.macOS15.tar.gz.sig Flarial.Launcher.macOS15.tar.gz
           rm -f "$RUNNER_TEMP/key.pem"
           printf '%s\n' '-----BEGIN PUBLIC KEY-----' 'MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEyE2XQRgyEM/Gy+/MITOSFhmEFoDY' '/8mmGUIAdy66nSToJU7whtSWcAjZDojWUhB29xSvmAM+bX1h5eknNadUUQ==' '-----END PUBLIC KEY-----' > pub.pem
-          openssl dgst -sha256 -verify pub.pem -signature Flarial.Launcher.macOS.tar.gz.sig Flarial.Launcher.macOS.tar.gz
+          openssl dgst -sha256 -verify pub.pem -signature Flarial.Launcher.macOS15.tar.gz.sig Flarial.Launcher.macOS15.tar.gz
 
       - name: Manifest
         if: steps.pending.outputs.state == 'accepted'
@@ -93,12 +93,12 @@ jobs:
         run: |
           jq -n \
             --arg version "$VERSION" \
-            --arg url "$CDN_URL/Flarial.Launcher.macOS.tar.gz" \
-            --arg sha256 "$(shasum -a 256 Flarial.Launcher.macOS.tar.gz | cut -d' ' -f1)" \
-            --argjson size "$(stat -f %z Flarial.Launcher.macOS.tar.gz)" \
-            --arg signature "$(base64 -i Flarial.Launcher.macOS.tar.gz.sig | tr -d '\n')" \
-            '{version:$version,url:$url,sha256:$sha256,size:$size,signature:$signature}' > Flarial.Launcher.macOS.json
-          cat Flarial.Launcher.macOS.json
+            --arg url "$CDN_URL/Flarial.Launcher.macOS15.tar.gz" \
+            --arg sha256 "$(shasum -a 256 Flarial.Launcher.macOS15.tar.gz | cut -d' ' -f1)" \
+            --argjson size "$(stat -f %z Flarial.Launcher.macOS15.tar.gz)" \
+            --arg signature "$(base64 -i Flarial.Launcher.macOS15.tar.gz.sig | tr -d '\n')" \
+            '{version:$version,url:$url,sha256:$sha256,size:$size,signature:$signature}' > Flarial.Launcher.macOS15.json
+          cat Flarial.Launcher.macOS15.json
 
       - name: Token
         if: steps.pending.outputs.state == 'accepted'
@@ -126,7 +126,7 @@ jobs:
           VERSION: ${{ steps.pending.outputs.version }}
         run: |
           mkdir -p cdn/launcher/macos
-          cp Flarial.dmg Flarial.Launcher.macOS.tar.gz Flarial.Launcher.macOS.tar.gz.sig Flarial.Launcher.macOS.json cdn/launcher/macos/
+          cp Flarial.dmg Flarial.Launcher.macOS15.tar.gz Flarial.Launcher.macOS15.tar.gz.sig Flarial.Launcher.macOS15.json cdn/launcher/macos/
           cd cdn
           git config user.name "GitHub Actions Bot"
           git config user.email "actions@example.com"

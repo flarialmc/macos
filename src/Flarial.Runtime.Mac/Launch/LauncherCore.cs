@@ -13,9 +13,7 @@ using Flarial.Runtime.Linux.Xodus;
 namespace Flarial.Runtime.Linux.Launch;
 
 /// <summary>
-/// macOS launch: `xodus-cli run` (licence check + decrypt) -> Resources/launch-wrapper.sh (RAM-disk mirror of the game folder) -> Whisky
-/// Wine 11.0 with DXMT. Same flow as the Linux LauncherCore minus umu/Steam runtime; the Xbox session goes to the xgameruntime shim
-/// through %APPDATA%\xgr\auth.json instead of WINEGDK_PREAUTH_DEVICE.
+/// xodus-cli resolves the game license and hands the decrypted files to the Wine launch wrapper.
 /// </summary>
 sealed class LauncherCore(IEngine engine, IXodus xodus, IPrefix prefix, IXboxAuth xbox) : ILauncherCore
 {
@@ -90,8 +88,11 @@ sealed class LauncherCore(IEngine engine, IXodus xodus, IPrefix prefix, IXboxAut
         {
             var session = await LaunchLog.Time("xbox refresh (parallel)", xboxTask);
             await prep;
-            XgrAuthBridge.PushToGame(session.RefreshToken);
-            File.WriteAllText(goFile + ".tmp", "true\n"); File.Move(goFile + ".tmp", goFile, true);
+            await prefix.SetRefreshTokenAsync(session.RefreshToken, ct);
+            var go = session.Online && session.DeviceJsonPath is { } device
+                ? $"export WINEGDK_PREAUTH_DEVICE='Z:{device.Replace('/', '\\').Replace("'", "'\\''")}'\n"
+                : "unset WINEGDK_PREAUTH_DEVICE\n";
+            File.WriteAllText(goFile + ".tmp", go); File.Move(goFile + ".tmp", goFile, true);
             LaunchLog.Phase($"go file written (xbox online={session.Online})");
             if (chain is null) { chain = Start(); LaunchLog.Phase("xodus-cli run started (decrypt + licence check, then wrapper, then wine)"); }
         }
@@ -138,35 +139,31 @@ sealed class LauncherCore(IEngine engine, IXodus xodus, IPrefix prefix, IXboxAut
         File.Move(tmp, target, true);
     }
 
-    static string D3D12Stub => Path.Combine(Paths.Cache, "d3d12-stub", "d3d12.dll");
-
-    static void WriteWrapper()
-    {
-        Extract("launch-wrapper.sh", Paths.Wrapper, true);
-        Extract("d3d12.dll", D3D12Stub, false);
-    }
+    static void WriteWrapper() => Extract("launch-wrapper.sh", Paths.Wrapper, true);
 
     Dictionary<string, string?> BuildEnv(LaunchSettings s)
     {
-        // d3d12=n: the stub next to the exe (it rejects device creation, so the game falls back to D3D11); DXMT provides d3d11/dxgi
-        var overrides = "d3d10core=n,b;d3d11=n,b;d3d12=n;dxgi=n,b;winemetal=b;winemenubuilder.exe=d" + (Settings.BlockWineGameInput ? ";gameinput=d" : "") +
+        var renderer = Path.Combine(engine.ProtonDir, EngineManager.RendererDirectory);
+        var overrides = "d3d12,d3d12core,d3d11,dxgi,d3d10core,winemetal=b;amd_ags_x64=d;" +
+            "winemenubuilder.exe,mscoree,mshtml=d;gameinput=b;gameinputredist=n,b;" + PrefixManager.GdkDllOverrides +
             (Environment.GetEnvironmentVariable("WINEDLLOVERRIDES") is { Length: > 0 } o ? ";" + o : "");
         Dictionary<string, string?> env = new()
         {
             ["WINEPREFIX"] = Paths.Prefix,
+            ["WINEARCH"] = "win64",
             ["FLARIAL_WINE"] = engine.Wine,
-            ["FLARIAL_D3D12_STUB"] = D3D12Stub,
             ["FLARIAL_EXE_NAME"] = Exe,
             ["FLARIAL_STAGE_FALLBACK"] = Paths.Run,
             ["WINEDLLOVERRIDES"] = overrides,
-            // what Whisky sets for the known-good bottle (msync, macOS 15.4+ fixes), see MACOS.md
-            ["WINE_ENABLE_POSIX_SIGNALS"] = "1",
-            ["WINEMSYNC"] = "1",
-            ["WINEESYNC"] = "1",
-            ["WINEFSYNC"] = "0",
+            ["WINEMSYNC"] = "0",
+            ["ROSETTA_ADVERTISE_AVX"] = "1",
+            ["CX_ACTIVE_GRAPHICS_BACKEND"] = "dxmt",
+            ["DXMT_RUNTIME_DIR"] = renderer,
+            ["WINEDLLPATH_PREPEND"] = renderer,
+            ["MULLION_CONFIG"] = "mullion.shaderMetalVersion=320",
+            ["MULLION_D3D12_METAL4"] = "0",
             ["MTL_DEBUG_LAYER"] = "0",
             ["DXMT_SHADER_CACHE_PATH"] = Paths.GraphicsCache,
-            ["XGR_MODS"] = "0", // the launcher injects the client itself (injector.exe), the shim's own mod loader stays off
             ["FLARIAL_WINE_NO_GAMEPAD"] = "1", // optional SDL controller startup can deadlock Wine's helper-window creation
             ["MICROSOFT_WINDOWSAPPRUNTIME_BOOTSTRAP_INITIALIZE_SHOWUI"] = "0",
             ["MICROSOFT_WINDOWSAPPRUNTIME_BOOTSTRAP_INITIALIZE_FAILFAST"] = "0",

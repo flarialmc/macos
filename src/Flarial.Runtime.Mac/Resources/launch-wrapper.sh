@@ -1,11 +1,10 @@
 #!/bin/bash
 # macOS twin of the Linux launch wrapper. Run by `xodus-cli run <game_dir> <this script> <NT path of the exe>` after xodus decrypted the
 # encrypted game files into unnamed files and published them as WINE_DLL_FILE_MAP="<fd>:\??\Z:\<path>|...".
-# Whisky's Wine has no WINE_DLL_FILE_MAP support, so instead the game folder is mirrored into a private RAM disk: every entry is a symlink
+# The game folder is mirrored into a private RAM disk: every entry is a symlink
 # to the real file except the decrypted ones, which are copied there. Wine then runs the exe from the mirror (its app dir), so the game
-# finds its own DLLs and data through the symlinks. The D3D12 stub goes next to the exe: it refuses device creation, so Minecraft stays
-# on D3D11 (DXMT -> Metal). The RAM disk is detached when Wine exits. bash 3.2 compatible (the system bash).
-# Env: FLARIAL_WINE (wine64), FLARIAL_D3D12_STUB, FLARIAL_EXE_NAME, FLARIAL_GO_FILE, FLARIAL_LAUNCH_LOG, FLARIAL_STAGE_FALLBACK.
+# finds its own DLLs and data through the symlinks. The RAM disk is detached when Wine exits. bash 3.2 compatible (the system bash).
+# Env: FLARIAL_WINE, FLARIAL_EXE_NAME, FLARIAL_GO_FILE, FLARIAL_LAUNCH_LOG, FLARIAL_STAGE_FALLBACK.
 ts() { [ -n "${FLARIAL_LAUNCH_LOG:-}" ] && echo "$(date +%FT%T)                   wrapper: $1" >> "$FLARIAL_LAUNCH_LOG"; }
 lower() { printf '%s' "$1" | tr '[:upper:]' '[:lower:]'; }
 ts "started (xodus decrypt + licence check done)"
@@ -84,7 +83,6 @@ for i in "${!fds[@]}"; do
   fi
 done
 [ -n "$target" ] || { echo "flarial: $exe was not among the decrypted files" >&2; exit 1; }
-[ -n "${FLARIAL_D3D12_STUB:-}" ] && { rm -f "$stage/d3d12.dll"; cp "$FLARIAL_D3D12_STUB" "$stage/d3d12.dll"; }
 unset WINE_DLL_FILE_MAP
 ts "staged ${#fds[@]} decrypted file(s), $((bytes / 1048576)) MiB"
 

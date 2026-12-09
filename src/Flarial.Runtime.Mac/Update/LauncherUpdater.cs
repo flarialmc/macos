@@ -20,7 +20,7 @@ public sealed record UpdateManifest(string Version, string Url, string Sha256, l
 /// </summary>
 public sealed class LauncherUpdater
 {
-    public const string ManifestUrl = "https://cdn.flarial.xyz/launcher/macos/Flarial.Launcher.macOS.json";
+    public const string ManifestUrl = "https://cdn.flarial.xyz/launcher/macos/Flarial.Launcher.macOS15.json";
 
     const string PublicKey = """
         -----BEGIN PUBLIC KEY-----

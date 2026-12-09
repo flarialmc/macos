@@ -42,4 +42,5 @@ jobs:
       - name: Verify the application bundle
         run: |
           cmp version.txt publish/Flarial.app/Contents/Resources/version.txt
+          test "$(plutil -extract LSMinimumSystemVersion raw publish/Flarial.app/Contents/Info.plist)" = 15.0
           codesign --verify --strict --deep publish/Flarial.app

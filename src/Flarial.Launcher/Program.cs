@@ -16,6 +16,14 @@ static class Program
     [STAThread]
     public static void Main(string[] args)
     {
+#if MACOS
+        if (!OperatingSystem.IsMacOSVersionAtLeast(15))
+        {
+            Console.Error.WriteLine("This version of Flarial requires macOS 15 Sequoia or later. Update macOS before installing it.");
+            Environment.ExitCode = 1;
+            return;
+        }
+#endif
         LinuxPlatform.Use();
         Flarial.Launcher.Management.AccountsService.Current = new Flarial.Launcher.Management.LinuxAccountsService();
         // self-tests run before the single-instance check, so they also work while the launcher is open (they use their own XDG_DATA_HOME)

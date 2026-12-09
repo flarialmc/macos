@@ -5,18 +5,18 @@ using System.Threading.Tasks;
 
 namespace Flarial.Runtime.Linux.Engine;
 
-/// <summary>
-/// Wine 11.0 (Gcenx macOS build, as shipped in WhiskyWine 3.1.1; x86_64 under Rosetta 2) with DXMT (D3D11 to Metal), packaged in Whisky's Libraries layout and
-/// published as a hash-pinned release asset of flarialmc/macos (tools/package-engine-macos.sh). There is no umu / Steam runtime on macOS:
-/// the umu members of IEngine are always ready. A seeded dev engine (FLARIAL_MAC_SEED_ENGINE) counts as ready.
-/// </summary>
+/// <summary>The Rosetta Wine, Mullion and GDK components from a hash-pinned Blockintosh release.</summary>
 sealed class EngineManager : IEngine
 {
-    public const string PinnedRevision = "wine11.0-dxmt0.80-r1";
-    public const string EngineUrl = "https://github.com/flarialmc/macos/releases/download/engine-" + PinnedRevision + "/flarial-engine-" + PinnedRevision + ".tar.xz";
-    const string EngineSha = "5bd7fcbd0b1cc02f7712fbf874a5170b4b0828bc1a64a0358bfe3c2a04f84f90";
+    const string PinnedRevision = "blockintosh-0.7.0-build84";
+    const string ArchiveName = "Blockintosh-0.7.0-build84.zip";
+    const string EngineUrl = "https://github.com/multision/blockintosh-releases/releases/download/v0.7.0-beta.84/" + ArchiveName;
+    const string EngineSha = "6b9ea801ce62545755820114e6d8298f374bee28f87ce4dcd2d2bb22bac73d75";
+    const string BackendDirectory = "Blockintosh.app/Contents/Resources/backend/";
+    internal const string WineContents = "runtime/wine/Blockintosh Wine x86_64.app/Contents";
+    internal const string RendererDirectory = WineContents + "/lib/dxmt";
 
-    static bool Seeded => File.Exists(Path.Combine(Paths.Root, ".seeded"));
+    static bool Seeded => new DirectoryInfo(Paths.Engine).LinkTarget is not null;
 
     public string ProtonDir => Paths.Engine;
     public string Wine => Paths.Wine;
@@ -24,7 +24,7 @@ sealed class EngineManager : IEngine
     public string UmuRun => "";
     public string Revision => Seeded ? "seeded" : File.Exists(Paths.EngineRev) ? File.ReadAllText(Paths.EngineRev).Trim() : "";
 
-    public bool IsProtonReady => File.Exists(Wine) && (Seeded || Revision == PinnedRevision);
+    public bool IsProtonReady => (Seeded || Revision == PinnedRevision) && HasRuntime(Paths.Engine);
     public bool IsUmuReady => true;
 
     public async Task EnsureProtonAsync(IProgress<double>? progress, CancellationToken ct)
@@ -33,26 +33,36 @@ sealed class EngineManager : IEngine
         if (IsProtonReady) { progress?.Report(1); return; }
         if (!SystemDependencies.RosettaInstalled) throw new InvalidOperationException("Rosetta 2 is required to run Minecraft. Install it from the setup prompt and try again.");
 
-        var tar = Path.Combine(Paths.Cache, $"flarial-engine-{PinnedRevision}.tar.xz");
-        await Download.FileAsync(EngineUrl, tar, EngineSha, (d, t) => progress?.Report(t > 0 ? 0.85 * d / t : 0), ct);
+        var archive = Path.Combine(Paths.Cache, ArchiveName);
+        await Download.FileAsync(EngineUrl, archive, EngineSha, (d, t) => progress?.Report(t > 0 ? 0.85 * d / t : 0), ct);
         ct.ThrowIfCancellationRequested();
 
         var tmp = Path.Combine(Paths.EngineDir, ".extract");
         if (Directory.Exists(tmp)) Directory.Delete(tmp, true);
         Directory.CreateDirectory(tmp);
-        var code = await Proc.RunAsync(Proc.Info("/usr/bin/tar", ["-xf", tar, "-C", tmp]), Path.Combine(Paths.Logs, "setup.log"), TimeSpan.FromMinutes(20), ct);
+        var extract = Proc.Info("/usr/bin/tar", ["-xf", archive, "-C", tmp, "--strip-components", "4",
+            BackendDirectory + "runtime/wine", BackendDirectory + "artifacts/gdk-build",
+            BackendDirectory + "artifacts/gdk-runtime", BackendDirectory + "artifacts/winrt-build"]);
+        var code = await Proc.RunAsync(extract, Path.Combine(Paths.Logs, "setup.log"), TimeSpan.FromMinutes(20), ct);
+        ct.ThrowIfCancellationRequested();
         if (code != 0) throw new IOException($"tar failed ({code}) extracting the engine");
         progress?.Report(0.95);
 
-        var inner = Path.Combine(tmp, "Libraries");
-        if (!File.Exists(Path.Combine(inner, "Wine", "bin", "wine64"))) throw new InvalidDataException("engine archive has no Libraries/Wine/bin/wine64");
+        if (!HasRuntime(tmp)) throw new InvalidDataException("The engine archive is missing Wine, Mullion or WineGDK.");
         Remove(Paths.Engine);
-        Directory.Move(inner, Paths.Engine);
-        Directory.Delete(tmp, true);
+        Directory.Move(tmp, Paths.Engine);
         File.WriteAllText(Paths.EngineRev, PinnedRevision);
-        File.Delete(tar);
+        File.Delete(archive);
         progress?.Report(1);
     }
+
+    internal static bool HasRuntime(string directory) =>
+        File.Exists(Path.Combine(directory, WineContents, "bin", "wine")) &&
+        File.Exists(Path.Combine(directory, WineContents, "bin", "wineserver")) &&
+        File.Exists(Path.Combine(directory, RendererDirectory, "x86_64-windows", "d3d12.dll")) &&
+        File.Exists(Path.Combine(directory, RendererDirectory, "x86_64-unix", "winemetal.so")) &&
+        File.Exists(Path.Combine(directory, "artifacts", "gdk-build", "xgameruntime.dll")) &&
+        File.Exists(Path.Combine(directory, "artifacts", "gdk-runtime", "xgameruntime.dll.threading"));
 
     public Task EnsureUmuAsync(IProgress<double>? progress, CancellationToken ct)
     {

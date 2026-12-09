@@ -9,12 +9,12 @@ The Flarial Client launcher for Minecraft Bedrock Edition (Windows GDK build), r
 - Release, Beta, Alpha (v3) or Custom client DLL
 - Install, select and delete Minecraft Bedrock GDK versions, downloaded with your own Microsoft account
 - Xbox Live sign-in inside the game (friends, servers, Realms)
-- The Wine engine (Wine 11 + DXMT) and Wine prefix are downloaded and managed for you
+- The launcher manages Wine 11.22, WineGDK and Mullion Direct3D 12
 - Signed and notarized `Flarial.app` that updates itself
 
 ## Requirements
 
-- A Mac with Apple Silicon, macOS 14 or newer
+- A Mac with Apple Silicon and macOS 15 Sequoia or newer
 - Rosetta 2 (the launcher offers to install it if missing)
 - A Microsoft account that owns Minecraft for Windows (Bedrock)
 - Disk space for the engine plus the game itself
@@ -24,6 +24,8 @@ Keyboard and mouse work; controllers do not yet (the GameInput service crashes u
 ## Install
 
 Download [Flarial.dmg](https://cdn.flarial.xyz/launcher/macos/Flarial.dmg), open it and drag `Flarial.app` to Applications.
+
+If you already have Flarial and run macOS 15 or later, install this DMG once to receive future automatic updates. If you use macOS 14 Sonoma, keep your existing launcher until you upgrade macOS.
 
 Run it from Applications, not from the DMG: the launcher replaces its own bundle when it updates, so it needs a writable location.
 

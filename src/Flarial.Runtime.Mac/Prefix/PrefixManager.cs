@@ -9,28 +9,34 @@ using Flarial.Runtime.Linux.Engine;
 
 namespace Flarial.Runtime.Linux.Prefix;
 
-/// <summary>
-/// The Wine prefix on macOS: created with plain `wine64 wineboot` (no umu), Windows 10, and the shims Whisky's Wine needs for the GDK
-/// build (Native/build-shims.sh): xgameruntime.dll and mcwinrt.dll in system32 with their WinRT class registrations, plus the fake
-/// PasswordVault shared with Linux. The D3D12 stub is not installed here: the launch wrapper puts it next to the exe.
-/// </summary>
+/// <summary>Sets up the macOS Wine prefix with WineGDK, WinRT providers and the Flarial PasswordVault.</summary>
 internal sealed class PrefixManager(IEngine engine) : IPrefix
 {
-    const int SetupVersion = 3; // bump to re-apply shims and registry tweaks
-
-    static readonly string[] SystemShims = ["xgameruntime.dll", "mcwinrt.dll", "flarial_vault.dll"];
-
-    // Classes Wine lacks or stubs (E_NOTIMPL) that the GDK build needs, served by mcwinrt.dll (see Native/shims/winrt/mcwinrt.c)
-    static readonly string[] McWinRtClasses =
+    const int SetupVersion = 4;
+    static readonly (string Dll, string[] Classes)[] WinRtProviders =
     [
-        "Windows.ApplicationModel.DataTransfer.DataTransferManager",
-        "Windows.UI.Text.Core.CoreTextServicesManager",
-        "Windows.Storage.StorageFile",
-        "Windows.Storage.Pickers.FileSavePicker",
-        "Microsoft.Windows.Storage.Pickers.FileOpenPicker",
-        "Windows.UI.ViewManagement.Core.CoreInputView",
-        "Windows.Foundation.Metadata.ApiInformation",
+        ("twinapi.appcore.dll",
+        [
+            "Windows.Security.ExchangeActiveSyncProvisioning.EasClientDeviceInformation",
+            "Windows.System.Profile.AnalyticsInfo",
+            "Windows.System.UserProfile.AdvertisingManager",
+            "Windows.UI.ViewManagement.ApplicationView",
+            "Windows.ApplicationModel.DataTransfer.DataTransferManager",
+            "Windows.ApplicationModel.Core.CoreApplication",
+        ]),
+        ("wintypes.dll", ["Windows.Foundation.Metadata.ApiInformation"]),
+        ("windows.ui.core.textinput.dll", ["Windows.UI.ViewManagement.Core.CoreInputView"]),
+        ("windows.web.dll", ["Windows.Data.Json.JsonValue", "Windows.Data.Json.JsonObject", "Windows.Data.Json.JsonArray"]),
+        ("blockintosh.pickers.dll",
+        [
+            "Microsoft.Windows.Storage.Pickers.FileOpenPicker",
+            "Windows.Storage.Pickers.FileSavePicker",
+            "Windows.Storage.StorageFile",
+        ]),
     ];
+
+    internal static readonly string GdkDllOverrides =
+        "xgameruntime=n,b;" + string.Join(',', Array.ConvertAll(WinRtProviders, static provider => provider.Dll[..^4])) + "=n,b";
 
     static string Tweaks()
     {
@@ -53,7 +59,10 @@ internal sealed class PrefixManager(IEngine engine) : IPrefix
             "TrustLevel"=dword:00000000
 
             [HKEY_LOCAL_MACHINE\Software\Microsoft\Windows\CurrentVersion\Internet Settings\WinHttp]
-            "DefaultSecureProtocols"=dword:000009a0
+            "DefaultSecureProtocols"=dword:00000a00
+
+            [HKEY_LOCAL_MACHINE\Software\Microsoft\SchannelTLS\Protocols\TLS 1.3\Client]
+            "DisabledByDefault"=dword:00000001
 
             [HKEY_CURRENT_USER\Environment]
             "MICROSOFT_WINDOWSAPPRUNTIME_BOOTSTRAP_INITIALIZE_SHOWUI"="0"
@@ -78,8 +87,12 @@ internal sealed class PrefixManager(IEngine engine) : IPrefix
             "LogPixels"=dword:000000c0
 
             """);
-        foreach (var c in McWinRtClasses)
-            b.Append($"\n[HKEY_LOCAL_MACHINE\\Software\\Microsoft\\WindowsRuntime\\ActivatableClassId\\{c}]\n\"DllPath\"=\"C:\\\\windows\\\\system32\\\\mcwinrt.dll\"\n\"ActivationType\"=dword:00000000\n\"Threading\"=dword:00000000\n");
+        foreach (var (dll, classes) in WinRtProviders)
+            foreach (var c in classes)
+                b.Append($"\n[HKEY_LOCAL_MACHINE\\Software\\Microsoft\\WindowsRuntime\\ActivatableClassId\\{c}]\n\"DllPath\"=\"C:\\\\windows\\\\system32\\\\{dll}\"\n\"ActivationType\"=dword:00000000\n\"Threading\"=dword:00000000\n\"ThreadingModel\"=\"Both\"\n");
+
+        // Reset the old shim's registration so Wine can handle this class after an upgrade.
+        b.Append("\n[-HKEY_LOCAL_MACHINE\\Software\\Microsoft\\WindowsRuntime\\ActivatableClassId\\Windows.UI.Text.Core.CoreTextServicesManager]\n");
         return b.ToString();
     }
 
@@ -87,7 +100,7 @@ internal sealed class PrefixManager(IEngine engine) : IPrefix
     static string Log => Path.Combine(Paths.Logs, "prefix.log");
     static string Marker => Path.Combine(Pfx, ".flarial-prefix");
     static string Sys32 => Path.Combine(Pfx, "drive_c", "windows", "system32");
-    string Want => $"{SetupVersion}|{engine.Revision}|{ShimStamp()}";
+    string Want => $"{SetupVersion}|{engine.Revision}|{VaultStamp()}";
 
     static bool Valid =>
         Directory.Exists(Sys32) && StartsWithReg("system.reg") && StartsWithReg("user.reg");
@@ -103,7 +116,7 @@ internal sealed class PrefixManager(IEngine engine) : IPrefix
         catch { return false; }
     }
 
-    public bool IsReady => Valid && File.Exists(Marker) && File.ReadAllText(Marker).Trim() == Want;
+    public bool IsReady => engine.IsProtonReady && Valid && File.Exists(Marker) && File.ReadAllText(Marker).Trim() == Want;
 
     static byte[] Resource(string name)
     {
@@ -112,13 +125,9 @@ internal sealed class PrefixManager(IEngine engine) : IPrefix
         return m.ToArray();
     }
 
-    /// <summary>Shim bytes changed (launcher update): reinstall them.</summary>
-    static string ShimStamp()
-    {
-        using var h = System.Security.Cryptography.IncrementalHash.CreateHash(System.Security.Cryptography.HashAlgorithmName.SHA256);
-        foreach (var n in SystemShims) h.AppendData(Resource(n));
-        return Convert.ToHexString(h.GetHashAndReset())[..12];
-    }
+    /// <summary>Reinstall the vault if the embedded DLL changes.</summary>
+    static string VaultStamp() =>
+        Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(Resource("flarial_vault.dll")))[..12];
 
     // ---- process helpers -------------------------------------------------------------------------------------------
 
@@ -126,6 +135,7 @@ internal sealed class PrefixManager(IEngine engine) : IPrefix
     static Dictionary<string, string?> WineEnv() => new()
     {
         ["WINEPREFIX"] = Pfx, ["WINEDEBUG"] = "-all", ["WINEDLLOVERRIDES"] = "winemenubuilder.exe=d;mscoree=d;mshtml=d",
+        ["WINEARCH"] = "win64", ["WINEMSYNC"] = "0", ["ROSETTA_ADVERTISE_AVX"] = "1",
     };
 
     static Task<int> Run(System.Diagnostics.ProcessStartInfo i, TimeSpan timeout, CancellationToken ct) => Proc.RunAsync(i, Log, timeout, ct);
@@ -146,40 +156,23 @@ internal sealed class PrefixManager(IEngine engine) : IPrefix
         if (!engine.IsProtonReady) await engine.EnsureProtonAsync(null, ct);
         Directory.CreateDirectory(Pfx);
 
-        if (!Valid)
-        {
-            await Wine(["wineboot", "-i"], TimeSpan.FromMinutes(10), ct);
-            if (!Valid) throw new IOException($"wineboot did not create a prefix; see {Log}");
-            progress?.Report(0.5);
-        }
+        await Wine(["wineboot", "-u"], TimeSpan.FromMinutes(10), ct);
+        if (!Valid) throw new IOException($"wineboot did not initialize the prefix; see {Log}");
+        progress?.Report(0.5);
         await Wine(["winecfg", "-v", "win10"], TimeSpan.FromMinutes(2), ct);
 
         Directory.CreateDirectory(Sys32);
-        foreach (var n in SystemShims) File.WriteAllBytes(Path.Combine(Sys32, n), Resource(n));
-        InstallDxmt();
+        File.WriteAllBytes(Path.Combine(Sys32, "flarial_vault.dll"), Resource("flarial_vault.dll"));
+        InstallRuntimeDll("gdk-build", "xgameruntime.dll");
+        InstallRuntimeDll("gdk-runtime", "xgameruntime.dll.threading");
+        foreach (var (dll, _) in WinRtProviders) InstallRuntimeDll("winrt-build", dll);
         await ImportRegAsync(Tweaks(), ct);
         File.WriteAllText(Marker, Want);
         progress?.Report(1);
     }
 
-    // DXMT (D3D11 -> Metal), deployed like Whisky's Wine.enableDXMT: the native d3d11/dxgi/d3d10core trio plus the builtin-marked
-    // winemetal.dll redirect (its unix half is the engine's winemetal.so). WINEDLLOVERRIDES at launch makes the trio win over wined3d.
-    static readonly string[] DxmtDlls = ["d3d11.dll", "dxgi.dll", "d3d10core.dll", "winemetal.dll"];
-
-    void InstallDxmt()
-    {
-        foreach (var (arch, dir) in new[] { ("x64", "system32"), ("x32", "syswow64") })
-        {
-            var to = Path.Combine(Pfx, "drive_c", "windows", dir);
-            if (!Directory.Exists(to)) continue;
-            foreach (var n in DxmtDlls)
-            {
-                var from = Path.Combine(engine.ProtonDir, "DXMT", arch, n);
-                if (!File.Exists(from)) throw new FileNotFoundException("The engine has no DXMT payload (" + arch + "/" + n + ").", from);
-                File.Copy(from, Path.Combine(to, n), true);
-            }
-        }
-    }
+    void InstallRuntimeDll(string directory, string name) =>
+        File.Copy(Path.Combine(engine.ProtonDir, "artifacts", directory, name), Path.Combine(Sys32, name), true);
 
     async Task ImportRegAsync(string reg, CancellationToken ct)
     {
@@ -193,11 +186,11 @@ internal sealed class PrefixManager(IEngine engine) : IPrefix
 
     static string WinPath(string unix) => "Z:" + unix.Replace('/', '\\');
 
-    /// <summary>Linux hands WineGDK the token through the registry; on macOS the xgameruntime shim reads %APPDATA%\xgr\auth.json (XgrAuthBridge).</summary>
-    public Task SetRefreshTokenAsync(string? token, CancellationToken ct)
+    public async Task SetRefreshTokenAsync(string? token, CancellationToken ct)
     {
-        XgrAuthBridge.PushToGame(token);
-        return Task.CompletedTask;
+        if (HiveEdit.SetString(Path.Combine(Pfx, "system.reg"), @"Software\\Wine\\WineGDK", "RefreshToken", token)) return;
+        var value = token is null ? "-" : "\"" + token.Replace("\\", "\\\\").Replace("\"", "\\\"") + "\"";
+        await ImportRegAsync($"Windows Registry Editor Version 5.00\n\n[HKEY_LOCAL_MACHINE\\Software\\Wine\\WineGDK]\n\"RefreshToken\"={value}\n", ct);
     }
 
     public async Task PrepareGameAsync(string gameDir, IProgress<double>? progress, CancellationToken ct)
