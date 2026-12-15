@@ -258,6 +258,7 @@ internal sealed partial class XodusClient : IXodus
     [GeneratedRegex(@"device group is full", RegexOptions.IgnoreCase)] private static partial Regex DeviceFull();
     [GeneratedRegex(@"^\s*(?<msg>\S[^\d]*?)\s+(?<done>[\d.]+)\s*(?<du>[KMGT]?i?B)\s*/\s*(?<total>[\d.]+)\s*(?<tu>[KMGT]?i?B)")] private static partial Regex Bar();
     [GeneratedRegex(@"\x1b\[[0-9;?]*[A-Za-z]")] private static partial Regex Ansi();
+    [GeneratedRegex(@"\]\s*\d{1,3}%")] private static partial Regex BarEnd();
 
     static long Bytes(string v, string unit) => (long)(double.Parse(v, System.Globalization.CultureInfo.InvariantCulture) * unit switch { "KiB" => 1L << 10, "MiB" => 1L << 20, "GiB" => 1L << 30, "TiB" => 1L << 40, _ => 1L });
 
@@ -272,6 +273,18 @@ internal sealed partial class XodusClient : IXodus
             return total > 0 ? Math.Min(1.0, (double)Bytes(m.Groups["done"].Value, m.Groups["du"].Value) / total) : null;
         }
         catch (FormatException) { return null; }
+    }
+
+    /// <summary>
+    /// The text of one pty line that is not progress, or null. indicatif leaves the cursor after its bar, so a message xodus-cli prints while
+    /// a bar is shown ("not logged in: ...", then exit 0) arrives on the bar's line, after its percentage.
+    /// </summary>
+    internal static string? ParseMessage(string line)
+    {
+        var s = Ansi().Replace(line.Replace("\0", ""), "").Trim();
+        if (Bar().IsMatch(s)) s = BarEnd().Match(s) is { Success: true } m ? s[(m.Index + m.Length)..].Trim() : "";
+        if (s.Length == 0) return null;
+        return s.Length > 1000 ? s[..1000] : s;
     }
 
     public async Task InstallAsync(GameBuild build, string destDir, IProgress<double>? progress, CancellationToken ct)
@@ -358,12 +371,9 @@ internal sealed partial class XodusClient : IXodus
             var buf = new char[8192]; var line = new StringBuilder(); int n;
             void Flush()
             {
-                var s = line.ToString().Replace("\0", "").TrimEnd(); line.Clear();
-                if (s.Length == 0) return;
-                if (ParseProgress(s) is { } f) { progress?.Report(f); return; }
-                s = Ansi().Replace(s, "").Trim();
-                if (s.Length == 0 || Bar().IsMatch(s)) return;
-                if (s.Length > 1000) s = s[..1000];
+                var raw = line.ToString().Replace("\0", ""); line.Clear();
+                if (ParseProgress(raw) is { } f) progress?.Report(f);
+                if (ParseMessage(raw) is not { } s) return;
                 log.WriteLine(s); tail.Add(s); if (tail.Count > 40) tail.RemoveAt(0);
                 // these end the download for good (and xodus-cli may keep retrying or exit 0): stop now instead of at the stall limit
                 if (NoCreds().IsMatch(s) || NotOwned().IsMatch(s) || DeviceFull().IsMatch(s) || NoRoom().IsMatch(s)) Kill(p);
