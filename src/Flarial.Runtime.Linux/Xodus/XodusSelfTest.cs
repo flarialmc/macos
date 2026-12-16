@@ -19,6 +19,9 @@ internal static class XodusSelfTest
         // pure parsing
         Ok(XodusClient.ParseProgress("\x1b[2K  Downloading   12.00 MiB/ 24.00 MiB  3 MiB/s [####    ] 50%") is 0.5, "progress: total bar parsed");
         Ok(XodusClient.ParseProgress("  hurt_land1.fsb   1.00 MiB/ 2.00 MiB [##] 50%") is null, "progress: per-file bar ignored");
+        Ok(XodusClient.ParseMessage("\x1b[2KDownloading ntfs...   399.76 MiB/  1.94 GiB  9.34 MiB/s [\x1b[36m###>\x1b[34m--\x1b[0m]  20%   ") is null, "message: bar alone is not a message");
+        Ok(XodusClient.ParseMessage("\x1b[2KDownloading ntfs...   399.76 MiB/  1.94 GiB  9.34 MiB/s [\x1b[36m###>\x1b[34m--\x1b[0m]  20%    not logged in: sign in again") == "not logged in: sign in again", "message: error printed after a bar is kept");
+        Ok(XodusClient.ParseMessage("thread 'main' panicked at src/main.rs:1:1") == "thread 'main' panicked at src/main.rs:1:1", "message: plain line kept");
         const string cid = "7792d9ce-355a-493c-afbd-768f4a77c3b0";
         var good = $"http://assets1.xboxlive.com/10/x/{cid}/1/a.msixvc";
         var json = """ {"release":{"1.26.51.1":["GOOD","http://evil.com/CID/a.msixvc","http://assets1.xboxlive.com/CID/a.zip","http://assets1.xboxlive.com/other/a.msixvc"],"1.26.51.2":["GOOD"],"1.9.0.1":["GOOD"],"1.26.9.0":["GOOD"],"1.26.60.0":["http://evil.com/CID/a.msixvc"]},"preview":{} } """.Replace("GOOD", good).Replace("CID", cid);
