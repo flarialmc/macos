@@ -47,6 +47,7 @@
     <EmbeddedResource Include="$(Shared)Native\flarial_bcrypt_shim.dll" LogicalName="flarial_bcrypt_shim.dll" />
     <!-- macOS engine pieces, see MACOS.md. -->
     <EmbeddedResource Include="Resources\launch-wrapper.sh" LogicalName="launch-wrapper.sh" />
+    <EmbeddedResource Include="Native\mcwinrt.dll" LogicalName="mcwinrt.dll" />
   </ItemGroup>
 
 </Project>

@@ -43,7 +43,7 @@ public static class LinuxPlatform
         var sys32 = System.IO.Path.Combine(Paths.Prefix, "drive_c", "windows", "system32");
         var failures = 0;
         foreach (var n in new[] { "xgameruntime.dll", "xgameruntime.dll.threading", "flarial_vault.dll", "wintypes.dll",
-            "twinapi.appcore.dll", "windows.ui.core.textinput.dll", "windows.web.dll", "blockintosh.pickers.dll" })
+            "twinapi.appcore.dll", "windows.ui.core.textinput.dll", "windows.web.dll", "blockintosh.pickers.dll", "mcwinrt.dll" })
         {
             var ok = System.IO.File.Exists(System.IO.Path.Combine(sys32, n));
             Console.WriteLine((ok ? "ok   " : "FAIL ") + "system32/" + n); if (!ok) failures++;

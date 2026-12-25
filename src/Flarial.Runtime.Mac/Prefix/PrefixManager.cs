@@ -13,6 +13,7 @@ namespace Flarial.Runtime.Linux.Prefix;
 internal sealed class PrefixManager(IEngine engine) : IPrefix
 {
     const int SetupVersion = 4;
+    const string PickerShim = "mcwinrt.dll";
     static readonly (string Dll, string[] Classes)[] WinRtProviders =
     [
         ("twinapi.appcore.dll",
@@ -27,9 +28,10 @@ internal sealed class PrefixManager(IEngine engine) : IPrefix
         ("wintypes.dll", ["Windows.Foundation.Metadata.ApiInformation"]),
         ("windows.ui.core.textinput.dll", ["Windows.UI.ViewManagement.Core.CoreInputView"]),
         ("windows.web.dll", ["Windows.Data.Json.JsonValue", "Windows.Data.Json.JsonObject", "Windows.Data.Json.JsonArray"]),
+        // Our shim opens Wine's own dialog. Blockintosh's FileOpenPicker needs its launcher's helper process and fails without it.
+        (PickerShim, ["Microsoft.Windows.Storage.Pickers.FileOpenPicker"]),
         ("blockintosh.pickers.dll",
         [
-            "Microsoft.Windows.Storage.Pickers.FileOpenPicker",
             "Windows.Storage.Pickers.FileSavePicker",
             "Windows.Storage.StorageFile",
         ]),
@@ -100,7 +102,7 @@ internal sealed class PrefixManager(IEngine engine) : IPrefix
     static string Log => Path.Combine(Paths.Logs, "prefix.log");
     static string Marker => Path.Combine(Pfx, ".flarial-prefix");
     static string Sys32 => Path.Combine(Pfx, "drive_c", "windows", "system32");
-    string Want => $"{SetupVersion}|{engine.Revision}|{VaultStamp()}";
+    string Want => $"{SetupVersion}|{engine.Revision}|{ShimStamp()}";
 
     static bool Valid =>
         Directory.Exists(Sys32) && StartsWithReg("system.reg") && StartsWithReg("user.reg");
@@ -125,9 +127,9 @@ internal sealed class PrefixManager(IEngine engine) : IPrefix
         return m.ToArray();
     }
 
-    /// <summary>Reinstall the vault if the embedded DLL changes.</summary>
-    static string VaultStamp() =>
-        Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(Resource("flarial_vault.dll")))[..12];
+    /// <summary>Set the prefix up again if an embedded DLL changes.</summary>
+    static string ShimStamp() =>
+        Convert.ToHexString(System.Security.Cryptography.SHA256.HashData([.. Resource("flarial_vault.dll"), .. Resource(PickerShim)]))[..12];
 
     // ---- process helpers -------------------------------------------------------------------------------------------
 
@@ -165,7 +167,9 @@ internal sealed class PrefixManager(IEngine engine) : IPrefix
         File.WriteAllBytes(Path.Combine(Sys32, "flarial_vault.dll"), Resource("flarial_vault.dll"));
         InstallRuntimeDll("gdk-build", "xgameruntime.dll");
         InstallRuntimeDll("gdk-runtime", "xgameruntime.dll.threading");
-        foreach (var (dll, _) in WinRtProviders) InstallRuntimeDll("winrt-build", dll);
+        foreach (var (dll, _) in WinRtProviders)
+            if (dll == PickerShim) File.WriteAllBytes(Path.Combine(Sys32, dll), Resource(dll));
+            else InstallRuntimeDll("winrt-build", dll);
         await ImportRegAsync(Tweaks(), ct);
         File.WriteAllText(Marker, Want);
         progress?.Report(1);
