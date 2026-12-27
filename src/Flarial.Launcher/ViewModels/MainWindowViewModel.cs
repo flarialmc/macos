@@ -76,7 +76,16 @@ public sealed partial class MainWindowViewModel : ViewModelBase
         }
 
         var loginWithDiscordTask = LoginWithDiscordAsync();
-        VersionRegistry = await VersionRegistry.GetAsync();
+        while (true)
+        {
+            try { VersionRegistry = await VersionRegistry.GetAsync(); break; }
+            catch (Exception exception)
+            {
+                if (await new VersionListFailureDialog(exception.Message).ShowAsync()) continue;
+                Environment.Exit(1);
+                return;
+            }
+        }
 
         _ = Task.Run(() =>
         {
